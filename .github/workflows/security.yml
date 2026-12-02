@@ -14,14 +14,15 @@ name: security
 # 2. A pull request from a fork or anybody else (event pull_request_target): the code of the pull request is NEVER checked out
 #    or run here, and the agent has no token that can merge. A step without the agent saves the pull request's metadata and diff
 #    as data, the agent only reads them (everything in the pull request is untrusted and may try to give it orders) with no shell
-#    and no GitHub token, writes one comment and a decision, and a step without the agent posts the comment. A separate step
-#    without the agent merges only if the decision says so AND fixed rules hold (small change, no workflow / dependency /
-#    build-script / install-script files, CI green).
+#    and no GitHub token, writes one comment and a decision, and a step without the agent posts the comment. A separate job
+#    without the agent (a fresh machine, so nothing the agent wrote in its environment reaches it) merges only if the decision
+#    says so AND fixed rules hold (small change, no workflow / dependency / build-script / install-script files, CI green).
 #
-# What the agent cannot do, in any job: set a variable for a later step (`GITHUB_ENV` and `GITHUB_PATH` are turned aside in the
-# jobs that run it with a shell, so an injected BASH_ENV cannot reach the step that holds the token), or merge by itself where a
-# later step decides. What it can still do is talk to the network, so an injection that makes it run code can leak its API key:
-# treat the key as disposable and rotate it when a pull request from a stranger looks like it tried.
+# What the agent cannot do, in any job: merge by itself where a later step decides. `GITHUB_ENV` and `GITHUB_PATH` are turned
+# aside where the agent runs, and the merge of a pull request from somebody else happens in a job of its own, so a BASH_ENV or
+# a PATH entry written on the agent's machine cannot reach the token that merges. What it can still do is talk to the network,
+# so an injection that makes it run code can leak its API key: treat the key as disposable and rotate it when a pull request
+# from a stranger looks like it tried.
 # 3. Once a week (a weekday and hour of its own per repository, so the usage is spread over the week), and by hand: the agent
 #    merges the open Dependabot pull requests whose checks pass, handles the open Dependabot alerts, reads the whole repository,
 #    fixes the vulnerabilities, opens a pull request and merges it once the checks pass. A first step decides in a few seconds
@@ -262,6 +263,10 @@ jobs:
               timeout-minutes: 30
               env:
                   OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+                  # Turn the file commands aside: the agent can write files anywhere, and a BASH_ENV in
+                  # GITHUB_ENV would otherwise run in a later step of this job.
+                  GITHUB_ENV: ${{ runner.temp }}/env.ignored
+                  GITHUB_PATH: ${{ runner.temp }}/path.ignored
               run: |
                   read -r -d '' PROMPT <<'PROMPT' || true
                       REPO: ${{ github.repository }}
@@ -308,6 +313,37 @@ jobs:
                     exit 0
                   fi
                   gh pr comment "$PR" --body-file "$body"
+            - name: Keep the decision for the merge job
+              uses: actions/upload-artifact@v4
+              with:
+                  name: security-decision
+                  path: ${{ runner.temp }}/decision.json
+                  if-no-files-found: ignore
+                  retention-days: 1
+
+    external-merge:
+        name: Merge of a pull request from somebody else, if the decision allows
+        needs: external
+        if: >-
+            github.event_name == 'pull_request_target'
+            && github.event.pull_request.head.repo.full_name != github.repository
+            && github.actor != 'dependabot[bot]'
+            && !github.event.pull_request.draft
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            # A fresh runner: no environment written by the agent of the `external` job exists here. Only the
+            # decision file, which is untrusted data and is checked below, comes across.
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 1
+            - uses: actions/download-artifact@v4
+              with:
+                  name: security-decision
+                  path: ${{ runner.temp }}/decision
             # Without Claude: the fixed rules decide, whatever the decision file says.
             - name: Merge if the decision and the fixed rules agree
               env:
@@ -315,6 +351,7 @@ jobs:
                   GH_TOKEN: ${{ secrets.WEEKLY_SECURITY_TOKEN }}
                   PR: ${{ github.event.pull_request.number }}
                   SHA: ${{ github.event.pull_request.head.sha }}
+                  DECISION: ${{ runner.temp }}/decision/decision.json
               run: |
                   say() { echo "$1"; gh pr comment "$PR" --body "$1" || true; }
                   # A pull request that looks unfinished is never merged automatically (draft, WIP / do-not-merge in the title, labels,
