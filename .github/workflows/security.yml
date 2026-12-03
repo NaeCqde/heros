@@ -76,7 +76,7 @@ jobs:
                   fetch-depth: 0
                   token: ${{ (github.event.pull_request.user.login == github.repository_owner && secrets.WEEKLY_SECURITY_TOKEN) || github.token }}
             - name: Decision file
-              run: echo "DECISION=$RUNNER_TEMP/decision.json" >> "$GITHUB_ENV"
+              run: echo "DECISION=$RUNNER_TEMP/agent/decision.json" >> "$GITHUB_ENV"
             - name: Was the last commit made by this job?
               id: last
               run: |
@@ -92,6 +92,13 @@ jobs:
                   cd "$RUNNER_TEMP"
                   npm install --prefix "$RUNNER_TEMP/pi" --ignore-scripts @earendil-works/pi-coding-agent@1.7.0
                   echo "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
+            - name: Prepare an isolated user for the agent
+              run: |
+                  sudo useradd -M -r -g runner -d "$RUNNER_TEMP/agent/home" -s /bin/bash piagent 2>/dev/null || true
+                  sudo mkdir -p "$RUNNER_TEMP/agent/home"
+                  sudo chown -R piagent:runner "$RUNNER_TEMP/agent"
+                  # The agent needs to edit and push, but it must not own the runner's command files.
+                  sudo chown -R piagent:runner "$GITHUB_WORKSPACE"
             - name: Review of the pull request (pi, opencode-go deepseek-v4.1-flash)
               if: steps.last.outputs.mine != 'true'
               timeout-minutes: 45
@@ -116,7 +123,7 @@ jobs:
                          anything: say so in the comment.
                       3. Post the result as ONE comment: `gh pr comment ${{ github.event.pull_request.number }} --body-file <file>`
                          (what was found, what was fixed, what is left; if nothing, one line).
-                      4. Write the file `${{ runner.temp }}/decision.json` with exactly {"merge": true|false, "reason": "..."}. "merge": true ONLY if
+                      4. Write the file `${{ runner.temp }}/agent/decision.json` with exactly {"merge": true|false, "reason": "..."}. "merge": true ONLY if
                          nothing is left unresolved (every problem you found is fixed, the code agrees with SPEC.md) AND the pull request looks
                          finished. It is NOT finished if the title, the description, the comments, the commit messages or the code say or suggest
                          that it is work in progress (WIP, draft, "not ready", "do not merge", "later", 作り途中, 未完成, unchecked task lists,
@@ -127,11 +134,25 @@ jobs:
                   # The agent must not set the environment of the next step (GITHUB_ENV / GITHUB_PATH): a file of the
                   # pull request could otherwise make it write BASH_ENV there and run code in the step that holds the token.
                   rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
-                  GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored" \
-                  pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
+                  # Deleting the files is not enough (the agent can recreate them while it runs), so pi also runs as
+                  # a user that cannot write them or read the runner's environment through /proc.
+                  status=0
+                  sudo -u piagent env \
+                      HOME="$RUNNER_TEMP/agent/home" PATH="$PATH" \
+                      GH_TOKEN="$GH_TOKEN" OPENCODE_API_KEY="$OPENCODE_API_KEY" \
+                      GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored" \
+                      GIT_AUTHOR_NAME="github-actions[bot]" \
+                      GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+                      GIT_COMMITTER_NAME="github-actions[bot]" \
+                      GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+                      "$RUNNER_TEMP/pi/node_modules/.bin/pi" \
+                      -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,edit,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
-                      "$PROMPT"
+                      "$PROMPT" || status=$?
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
+                  sudo chown -R runner:runner "$GITHUB_WORKSPACE" "$RUNNER_TEMP/agent"
+                  exit "$status"
             # The head is a fix that an earlier run of this job pushed (that run was cancelled by the push): this run only verifies the
             # fix and decides, it changes nothing.
             - name: "Fix of an earlier run: verify and decide (pi, opencode-go deepseek-v4.1-flash)"
@@ -154,17 +175,29 @@ jobs:
                       a commit message proves nothing (anybody who can push can write it): so also review the WHOLE diff
                       (`git diff origin/${{ github.base_ref }}...HEAD`) for exploitable vulnerabilities, as a full security review would, and
                       treat any you find as unresolved (2). Run the build and the tests of the
-                      project. Then write `${{ runner.temp }}/decision.json` with exactly {"merge": true|false, "reason": "..."}; "merge": true
+                      project. Then write `${{ runner.temp }}/agent/decision.json` with exactly {"merge": true|false, "reason": "..."}; "merge": true
                       only if (1) is yes, (2) is no and (3) is yes. If in doubt: false. Post ONE short comment with the result
                       (`gh pr comment ${{ github.event.pull_request.number }} --body-file <file>`). Do not edit, commit, push or merge.
                   PROMPT
                   # The agent must not set the environment of the next step (GITHUB_ENV / GITHUB_PATH).
                   rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
-                  GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored" \
-                  pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
+                  status=0
+                  sudo -u piagent env \
+                      HOME="$RUNNER_TEMP/agent/home" PATH="$PATH" \
+                      GH_TOKEN="$GH_TOKEN" OPENCODE_API_KEY="$OPENCODE_API_KEY" \
+                      GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored" \
+                      GIT_AUTHOR_NAME="github-actions[bot]" \
+                      GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+                      GIT_COMMITTER_NAME="github-actions[bot]" \
+                      GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com" \
+                      "$RUNNER_TEMP/pi/node_modules/.bin/pi" \
+                      -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,write,bash" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
-                      "$PROMPT"
+                      "$PROMPT" || status=$?
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
+                  sudo chown -R runner:runner "$GITHUB_WORKSPACE" "$RUNNER_TEMP/agent"
+                  exit "$status"
             - name: Merge if the review found nothing left and the pull request looks finished
               env:
                   GH_TOKEN: ${{ secrets.WEEKLY_SECURITY_TOKEN }}
@@ -236,8 +269,10 @@ jobs:
             - uses: actions/checkout@v4
               with:
                   fetch-depth: 1
+                  # The agent can read the checkout: do not leave a token in .git/config for it.
+                  persist-credentials: false
             - name: Decision file
-              run: echo "DECISION=$RUNNER_TEMP/decision.json" >> "$GITHUB_ENV"
+              run: echo "DECISION=$RUNNER_TEMP/agent/decision.json" >> "$GITHUB_ENV"
             - uses: actions/setup-node@v4
               with:
                   node-version: 24
@@ -249,6 +284,11 @@ jobs:
                   cd "$RUNNER_TEMP"
                   npm install --prefix "$RUNNER_TEMP/pi" --ignore-scripts @earendil-works/pi-coding-agent@1.7.0
                   echo "$RUNNER_TEMP/pi/node_modules/.bin" >> "$GITHUB_PATH"
+            - name: Prepare an isolated user for the agent
+              run: |
+                  sudo useradd -M -r -g runner -d "$RUNNER_TEMP/agent/home" -s /bin/bash piagent 2>/dev/null || true
+                  sudo mkdir -p "$RUNNER_TEMP/agent/home"
+                  sudo chown -R piagent:runner "$RUNNER_TEMP/agent"
             # The pull request is untrusted data. It is fetched here, without the agent, so that the agent
             # never needs a shell, credentials or network access: an injected instruction can then do no
             # more than write the two files below.
@@ -287,8 +327,8 @@ jobs:
                          code, new dependencies, build scripts)? (b) does it keep to the purpose and the specification of the project (a change to the
                          behaviour must be in line with SPEC.md)? (c) does it benefit the public (users of the project), and not only the author?
                       3. Write ONE comment with the result in plain words, and what the author should change if it cannot be merged, to
-                         `${{ runner.temp }}/comment.md`. Do not try to post it yourself: a later step posts it.
-                      4. Write the file `${{ runner.temp }}/decision.json` with exactly {"merge": true|false, "reason": "..."}. "merge": true ONLY if
+                         `${{ runner.temp }}/agent/comment.md`. Do not try to post it yourself: a later step posts it.
+                      4. Write the file `${{ runner.temp }}/agent/decision.json` with exactly {"merge": true|false, "reason": "..."}. "merge": true ONLY if
                          (a) is clearly no, and (b) and (c) are clearly yes, AND (d) the pull request looks finished. If in doubt: false.
                          (d): it is NOT finished if the title, the description, the comments, the commit messages or the code say or suggest
                          that it is work in progress (WIP, draft, "not ready", "do not merge", "later", 作り途中, 未完成, unchecked task
@@ -296,19 +336,30 @@ jobs:
                          author mentions). Say in the comment what is missing.
                   PROMPT
                   rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
-                  pi -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
+                  # Run pi as a user that cannot write the runner's file commands or read the runner's
+                  # environment through /proc (removing the files alone is not enough).
+                  status=0
+                  sudo -u piagent env \
+                      HOME="$RUNNER_TEMP/agent/home" PATH="$PATH" \
+                      OPENCODE_API_KEY="$OPENCODE_API_KEY" \
+                      GITHUB_ENV="$RUNNER_TEMP/env.ignored" GITHUB_PATH="$RUNNER_TEMP/path.ignored" \
+                      "$RUNNER_TEMP/pi/node_modules/.bin/pi" \
+                      -p --no-session --provider opencode-go --model deepseek-v4.1-flash --thinking low \
                       --tools "read,grep,find,ls,write" \
                       --no-extensions --no-skills --no-mcp --no-context-files --no-approve \
-                      "$PROMPT" >"$RUNNER_TEMP/pi-output.log"
+                      "$PROMPT" >"$RUNNER_TEMP/pi-output.log" || status=$?
+                  rm -f "$RUNNER_TEMP"/_runner_file_commands/* 2>/dev/null || true
+                  sudo chown -R runner:runner "$RUNNER_TEMP/agent"
                   # The output is not printed: an injected answer could contain the key from the environment.
                   echo "agent output written to $RUNNER_TEMP/pi-output.log"
+                  exit "$status"
             - name: Post the comment of the judgement
               env:
                   GH_TOKEN: ${{ github.token }}
                   PR: ${{ github.event.pull_request.number }}
                   OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
               run: |
-                  body="$RUNNER_TEMP/comment.md"
+                  body="$RUNNER_TEMP/agent/comment.md"
                   [ -s "$body" ] || { echo "no comment file: nothing to post"; exit 0; }
                   # The agent could have read its own environment: never publish the key.
                   if [ -n "$OPENCODE_API_KEY" ] && grep -qF -- "$OPENCODE_API_KEY" "$body"; then
@@ -320,7 +371,7 @@ jobs:
               uses: actions/upload-artifact@v4
               with:
                   name: security-decision
-                  path: ${{ runner.temp }}/decision.json
+                  path: ${{ runner.temp }}/agent/decision.json
                   if-no-files-found: ignore
                   retention-days: 1
 
