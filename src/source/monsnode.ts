@@ -9,16 +9,13 @@ export async function fetchMonsode(): Promise<Video[]> {
 export function parseMonsode(html: string): Video[] {
     const $ = load(html);
 
-    // @ts-ignore
     const videos: Video[] = $('.listn > a')
         .toArray()
-        .map(
-            // @ts-ignore
-            (el) => ({
-                thumbnail: $(el).children('img').attr('src'),
-                src: $(el).attr('href'),
-            })
-        );
+        .map((el) => ({
+            thumbnail: $(el).children('img').attr('src'),
+            src: $(el).attr('href'),
+        }))
+        .filter((v): v is Video => typeof v.thumbnail === 'string' && typeof v.src === 'string');
 
     return videos;
 }
