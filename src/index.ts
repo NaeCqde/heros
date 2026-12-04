@@ -8,6 +8,8 @@ import { factory } from './init.js';
 import { eros, monsnodes, pendings } from './schema.js';
 import { fetchMonsode } from './source/monsnode.js';
 import { fetchTwiVideo } from './source/twivideo.js';
+import type { Video } from './types.js';
+import { fetchPublicUrl, isTwimgVideoUrl } from './url.js';
 
 const bot = factory
     // @ts-ignore
@@ -113,26 +115,50 @@ export async function workMonsode(db: DrizzleD1Database): Promise<void> {
     console.log('get ' + videos.length);
     if (!videos.length) return;
 
-    for (const [i, v] of Object.entries(videos)) {
-        const html = await fetch(v.src).then((res) => res.text());
-        const $ = load(html);
+    const found: Video[] = [];
+    for (const v of videos) {
+        try {
+            // The link comes from an outside page: do not let it point the Worker at a private address.
+            const resp = await fetchPublicUrl(v.src);
+            if (!resp.ok) {
+                console.error(v.src + ': ' + resp.status);
+                continue;
+            }
 
-        const url = await new Promise((resolve) => {
-            $('script').each((_, el) => {
+            const $ = load(await resp.text());
+            let url: string | undefined;
+
+            for (const el of $('script').toArray()) {
                 const text = $(el).text();
                 for (const m of text.matchAll(/atob\((['"`])(.*?)\1\)/g)) {
-                    const match = m[2];
-                    const decoded = atob(match);
-                    if (decoded.startsWith('https://video.twimg.com')) return resolve(decoded);
-                }
-            });
-        });
+                    let decoded: string;
+                    try {
+                        decoded = atob(m[2]);
+                    } catch {
+                        continue;
+                    }
 
-        // @ts-ignore
-        videos[Number(i)].src = url;
+                    // Only the exact host, not a name that merely starts with it (video.twimg.com.example.com).
+                    if (isTwimgVideoUrl(decoded)) {
+                        url = decoded;
+                        break;
+                    }
+                }
+                if (url) break;
+            }
+
+            if (!url) {
+                console.error(v.src + ': no video url');
+                continue;
+            }
+
+            found.push({ thumbnail: v.thumbnail, src: url });
+        } catch (error) {
+            console.error(v.src + ': ' + String(error));
+        }
     }
 
-    await db.insert(pendings).values(videos).onConflictDoNothing();
+    if (found.length) await db.insert(pendings).values(found).onConflictDoNothing();
 }
 async function workUpload(uploader: string, db: DrizzleD1Database): Promise<void> {
     //サブリクエスト 5*9 = 45
@@ -140,26 +166,49 @@ async function workUpload(uploader: string, db: DrizzleD1Database): Promise<void
     console.log('get ' + videos.length);
     if (!videos.length) return;
 
+    const uploaded: Video[] = [];
     let completed = 0;
-    for (const [i, v] of Object.entries(videos)) {
-        const resp = await fetch(uploader, {
-            method: 'POST',
-            headers: {
-                'content-type': 'application/json',
-            },
-            body: JSON.stringify(v),
-        });
-        if (!resp.ok) {
-            console.error(resp.status + ': ' + (await resp.text()));
-            continue;
-        }
+    for (const v of videos) {
+        try {
+            const resp = await fetch(uploader, {
+                method: 'POST',
+                headers: {
+                    'content-type': 'application/json',
+                },
+                body: JSON.stringify(v),
+            });
+            if (!resp.ok) {
+                console.error(resp.status + ': ' + (await resp.text()));
+                continue;
+            }
 
-        videos[Number(i)] = await resp.json();
-        completed++;
+            const video: unknown = await resp.json();
+            if (!isVideo(video)) {
+                console.error('the uploader returned an invalid video');
+                continue;
+            }
+
+            uploaded.push({ thumbnail: video.thumbnail, src: video.src });
+            completed++;
+        } catch (error) {
+            console.error(String(error));
+        }
     }
 
-    await db.insert(eros).values(videos).onConflictDoNothing();
+    // SPEC: only the videos that were uploaded go to eros.
+    if (uploaded.length) await db.insert(eros).values(uploaded).onConflictDoNothing();
     console.log(completed + ' completed');
+}
+
+function isVideo(value: unknown): value is Video {
+    if (!value || typeof value !== 'object') return false;
+    const video = value as Record<string, unknown>;
+    return (
+        typeof video.thumbnail === 'string' &&
+        video.thumbnail.length > 0 &&
+        typeof video.src === 'string' &&
+        video.src.length > 0
+    );
 }
 
 // Cloudflare WorkersはsetTimeoutを使えないためhttpbin様様の力を借りてスリープする

@@ -40,7 +40,7 @@ Discord のコマンドで、アップローダー([heros-uploader](https://gith
 |---|---|
 | 分が 30 の倍数(0, 30) | **取得**。Monsnode の一覧と TwiVideo の一覧を取得して、`monsnodes`(最大 100 件)と `pendings`(最大 50 件)に入れる。送信済みで 24 時間たった `eros` を最大 50 件消す |
 | 分が 5 の倍数 | **送信**。`eros` の未送信を 20 件まで取り、Webhook に 1 件ずつ送る(埋め込み: タイトル「動画を開く」、リンク=動画、画像=サムネイル)。3 件目以降は 2 件ごとに 10 秒待つ。送ったものの `timestamp` を現在時刻にする |
-| 分が 3 の倍数 | **抽出**。`monsnodes` から 10 件を取り出して削除し、各ページの `<script>` 内の `atob("...")` を調べ、デコードした結果が `https://video.twimg.com` で始まるものを動画の URL にして `pendings` へ移す |
+| 分が 3 の倍数 | **抽出**。`monsnodes` から 10 件を取り出して削除し、各ページの `<script>` 内の `atob("...")` を調べ、デコードした結果が `https://video.twimg.com`(ホストが完全一致)のものを動画の URL にして `pendings` へ移す |
 | それ以外 | **アップロード**。`pendings` から 5 件を取り出して削除し、`UPLOADER` に `{thumbnail, src}` を POST する。成功したものを `eros` に入れる |
 
 - 1 回の起動のサブリクエストには上限(50)があり、それに収まる件数にしてある。
@@ -61,12 +61,12 @@ Discord のコマンドで、アップローダー([heros-uploader](https://gith
 ## アップロード(`src/uploader`)
 
 - サムネイル: Catbox の `urlupload` で URL から取り込み、返った URL を使う。
-- 動画: すでに `https://cdn.discord` で始まる URL ならそのまま。そうでなければ取得し、`Content-Length` が 500 未満ならそのまま返す。GoFile のアカウントを作ってフォルダー(公開)を作り、アップロードして `downloadPage` を返す。失敗したら例外。
+- 動画: すでに Discord の CDN(`cdn.discordapp.com` / `cdn.discord.com`)の URL ならそのまま。そうでなければ取得し、`Content-Length` が 500 未満ならそのまま返す。GoFile のアカウントを作ってフォルダー(公開)を作り、アップロードして `downloadPage` を返す。失敗したら例外。
 - 大きなファイルはメモリ上限で失敗しうる(作業中の機能)。
 
 ## セキュリティ上の注意
 
 - 受け取る HTTP は、Discord の署名つきのやり取りだけ(`PUBLIC_KEY` で検証。Discord Hono が行う)。
 - トークンと Webhook の URL はシークレットに置き、コードやログに出さない。
-- 取得した一覧のリンクを、そのまま `fetch` している(抽出工程とアップロード工程)。接続先は外部サイトのデータで決まる。
+- 取得した一覧のリンクは、外部サイトのデータで接続先が決まるため、`http`/`https` の公開 URL だけを `fetch` する(抽出工程とアップロード工程)。localhost、プライベート IP、クラウドのメタデータ用アドレス、そこへ向かうリダイレクトは拒否する。抽出した動画 URL はホストが `video.twimg.com` と完全一致するものだけを受け入れる。
 - コマンドの `UPLOADER` へ渡す URL は Discord の添付(`proxy_url`)だけ。
