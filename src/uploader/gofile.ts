@@ -1,21 +1,23 @@
 import { makeHeaders } from '../headers.js';
+import { fetchPublicUrl, isDiscordCdnUrl } from '../url.js';
 
 export async function gofile(url: string): Promise<string> {
     // TODO Deno Deployでcdnミラーを作る
-    if (url.startsWith('https://cdn.discord')) return url;
+    if (isDiscordCdnUrl(url)) return url;
 
-    const resp = await fetch(url, { headers: makeHeaders({}) });
+    // The URL comes from scraped data: refuse a private address (and a redirect to one) before fetching it.
+    const resp = await fetchPublicUrl(url, { headers: makeHeaders({}) });
     if (Number(resp.headers.get('Content-Length') || 0) < 500) return url;
     console.log('file was fetched');
 
     let fileName = 'video.mp4';
-    // やる気ゼロクソコード
-    const splited = url.split('/');
-    if (splited.length) {
-        if (splited[splited.length - 1].includes('.')) {
-            fileName = splited[splited.length - 1];
-            if (!(fileName.indexOf('?') === -1)) fileName = fileName.split('?')[0];
-        }
+    // Keep only the last path segment, and only harmless characters: the name comes from an outside page.
+    const name = new URL(url).pathname
+        .split('/')
+        .filter(Boolean)
+        .pop();
+    if (name && name.includes('.')) {
+        fileName = name.replace(/[^\w.\-]/g, '_').slice(0, 128) || fileName;
     }
 
     const acc: any = await fetch('https://api.gofile.io/accounts', {
