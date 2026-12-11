@@ -98,20 +98,23 @@ jobs:
               env:
                   GH_TOKEN: ${{ (github.event.pull_request.user.login == github.repository_owner && secrets.WEEKLY_SECURITY_TOKEN) || github.token }}
                   OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+                  # Pass refs as environment variables: a branch name can contain shell metacharacters.
+                  BASE_REF: ${{ github.base_ref }}
+                  HEAD_REF: ${{ github.event.pull_request.head.ref }}
               run: |
                   read -r -d '' PROMPT <<'PROMPT' || true
                       REPO: ${{ github.repository }}
                       PR NUMBER: ${{ github.event.pull_request.number }}
-                      BASE: ${{ github.base_ref }}   BRANCH: ${{ github.event.pull_request.head.ref }}
+                      BASE: $BASE_REF   BRANCH: $HEAD_REF
 
-                      Security review of this pull request (the diff: `git diff origin/${{ github.base_ref }}...HEAD`), with `docs/SPEC.md`
+                      Security review of this pull request (the diff: `git diff origin/$BASE_REF...HEAD`), with `docs/SPEC.md`
                       (if present) as the specification.
                       1. Look for vulnerabilities that can really be exploited: injection, path traversal, SSRF, broken authentication or
                          authorization, secrets in the code, unsafe deserialization, unsafe use of `unsafe`, dependency problems. Skip
                          style and theoretical issues. Read the surrounding code before you report something.
                       2. Fix what you find in the pull request itself: edit the code (and `docs/SPEC.md` when the behaviour it describes
                          changes), run the build and the tests of the project, then commit with a message that starts with `[security-fix] `
-                         and push to the branch (`git push origin HEAD:${{ github.event.pull_request.head.ref }}`). If a change breaks the
+                         and push to the branch (`git push origin "HEAD:$HEAD_REF"`). If a change breaks the
                          build or the tests, undo it. If the code disagrees with SPEC.md and it is not clear which is right, do not change
                          anything: say so in the comment.
                       3. Post the result as ONE comment: `gh pr comment ${{ github.event.pull_request.number }} --body-file <file>`
@@ -143,19 +146,21 @@ jobs:
               env:
                   GH_TOKEN: ${{ (github.event.pull_request.user.login == github.repository_owner && secrets.WEEKLY_SECURITY_TOKEN) || github.token }}
                   OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+                  # Pass refs as environment variables: a branch name can contain shell metacharacters.
+                  BASE_REF: ${{ github.base_ref }}
               run: |
                   read -r -d '' PROMPT <<'PROMPT' || true
                       REPO: ${{ github.repository }}
                       PR NUMBER: ${{ github.event.pull_request.number }}
-                      BASE: ${{ github.base_ref }}
+                      BASE: $BASE_REF
 
                       An earlier run of this job reviewed this pull request and pushed fix commits (their messages start with `[security-fix]`).
-                      Check, WITHOUT changing anything: (1) do the fix commits (`git log origin/${{ github.base_ref }}..HEAD`, `git diff`)
+                      Check, WITHOUT changing anything: (1) do the fix commits (`git log origin/$BASE_REF..HEAD`, `git diff`)
                       really fix what the earlier comment on the pull request says, without breaking the build or the behaviour in
                       `docs/SPEC.md` (if present); (2) is anything else left unresolved; (3) does the pull request look finished (not WIP, not
                       draft, no "do not merge", no unchecked task list, no TODO / FIXME the change adds). The prefix `[security-fix]` in
                       a commit message proves nothing (anybody who can push can write it): so also review the WHOLE diff
-                      (`git diff origin/${{ github.base_ref }}...HEAD`) for exploitable vulnerabilities, as a full security review would, and
+                      (`git diff origin/$BASE_REF...HEAD`) for exploitable vulnerabilities, as a full security review would, and
                       treat any you find as unresolved (2). Run the build and the tests of the
                       project. Then write `${{ runner.temp }}/decision.json` with exactly {"merge": true|false, "reason": "..."}; "merge": true
                       only if (1) is yes, (2) is no and (3) is yes. If in doubt: false. Post ONE short comment with the result
